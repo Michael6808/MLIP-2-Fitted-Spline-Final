@@ -11,9 +11,13 @@
 #include <random>
 #include <ctime>
 #include <sstream>
+#include <iostream>
+#include <algorithm>
+#include <cmath>
 
 #include "non_linear_regression.h"
 #include "../src/common/bfgs.h"
+#include "mtpr.h"
 
 using namespace std;
 
@@ -419,14 +423,27 @@ bool NonLinearRegression::CheckLossConsistency_debug(Configuration cfg, double d
 	double delta_c = displacement;
 	double dloss_actual;
 	double rel_err_max = 0;
+	int worst_idx = -1;
+	double worst_predict = 0, worst_actual = 0;
 	int n = p_mlip->CoeffCount();
 	vector<double> dloss_predict(n);
+	vector<double> dloss_actual_all(n);
 
 	vector<Configuration> train_set(1, cfg);
+
+	// Contained here (not in the production hot path): MLMTPR-specific
+	// radial-basis "extra parameter" (theta) support needs an explicit
+	// sync from Coeff() into p_RadialBasis after each perturbation below,
+	// since RB_Calc only ever reads p_RadialBasis's own internal copy.
+	// dynamic_cast keeps this entirely local to this diagnostic function --
+	// no change to the generic AnyLocalMLIP interface, and zero overhead
+	// for every other potential type (cast is null, sync calls skipped).
+	MLMTPR* p_mtpr_for_sync = dynamic_cast<MLMTPR*>(p_mlip);
 
 	//for (int i=0; i<n; i++)
 		//p_mlip->Coeff()[i] = distribution(generator);
 
+	if (p_mtpr_for_sync) p_mtpr_for_sync->SyncRadialBasisExtraParams();
 	CalcObjectiveFunctionGrad(train_set);
 
 	//double loss0 = loss_;
@@ -438,19 +455,99 @@ bool NonLinearRegression::CheckLossConsistency_debug(Configuration cfg, double d
 	for (int i=0; i<n; i++)
 	{
 		p_mlip->Coeff()[i] += delta_c;
+		if (p_mtpr_for_sync) p_mtpr_for_sync->SyncRadialBasisExtraParams();
 		//cout << p_mlip->Coeff()[i] << " ";
 		lossp = ObjectiveFunction(train_set);
 		p_mlip->Coeff()[i] -= 2*delta_c;
+		if (p_mtpr_for_sync) p_mtpr_for_sync->SyncRadialBasisExtraParams();
 		//cout << p_mlip->Coeff()[i] << endl;
 		lossm = ObjectiveFunction(train_set);
 		p_mlip->Coeff()[i] += delta_c;
+		if (p_mtpr_for_sync) p_mtpr_for_sync->SyncRadialBasisExtraParams();
 		dloss_actual = (lossp - lossm) / (2*displacement);
+		dloss_actual_all[i] = dloss_actual;
 
 		//cout << i << " " << lossp << " " << lossm << endl;
 		//cout << loss_grad_[i] << " " << dloss_actual << " " << fabs(dloss_actual-loss_grad_[i]) << endl; 
 
-		if (abs((dloss_actual - dloss_predict[i]) / dloss_actual)>rel_err_max)
-			rel_err_max = abs((dloss_actual - dloss_predict[i]) / dloss_actual);
+		// Epsilon-floored denominator: a raw relative-error metric blows up
+		// to "inf" whenever the finite-difference estimate happens to round
+		// to exactly 0.0 (very possible for genuinely near-zero-gradient
+		// coefficients, given displacement*true_gradient can easily fall
+		// below double-precision noise for typical loss magnitudes) --
+		// that's a flaw in the metric, not necessarily a real discrepancy.
+		// Flooring the denominator avoids flagging those as false failures
+		// while leaving well-conditioned (non-near-zero) coefficients'
+		// relative error computed normally.
+		double denom = std::max(std::abs(dloss_actual), 1e-8);
+		double this_rel_err = std::abs(dloss_actual - dloss_predict[i]) / denom;
+		if (this_rel_err > rel_err_max)
+		{
+			rel_err_max = this_rel_err;
+			worst_idx = i;
+			worst_predict = dloss_predict[i];
+			worst_actual = dloss_actual;
+		}
+	}
+
+	if (rel_err_max >= control_delta)
+		std::cerr << "CheckLossConsistency_debug FAILED: worst coefficient index = " << worst_idx
+		          << " / " << n << " (rel_err = " << rel_err_max
+		          << ", analytic grad = " << worst_predict
+		          << ", finite-diff grad = " << worst_actual << ")" << std::endl;
+
+	// DIAGNOSTIC: unconditionally print theta's known index range for this
+	// specific 18.mtp (C=2,K=5,R=8 -> radial block [0,160), theta [160,166))
+	// regardless of what the whole-array worst-index search above picked up
+	// -- lets us see theta's actual analytic-vs-finite-diff agreement
+	// directly, without it being masked or falsely dominated by unrelated
+	// near-zero-gradient radial coefficients elsewhere in the array.
+	{
+		int theta_lo = 160, theta_hi = 166;
+		if (theta_hi <= n)
+		{
+			std::cerr << "--- theta range [" << theta_lo << "," << theta_hi << ") diagnostic ---" << std::endl;
+			for (int i = theta_lo; i < theta_hi; i++)
+			{
+				double denom = std::max(std::abs(dloss_actual_all[i]), 1e-8);
+				double rel = std::abs(dloss_actual_all[i] - dloss_predict[i]) / denom;
+				std::cerr << "  theta[" << (i - theta_lo) << "] (global idx " << i << "): "
+				          << "analytic = " << dloss_predict[i]
+				          << ", finite-diff = " << dloss_actual_all[i]
+				          << ", rel_err = " << rel << std::endl;
+			}
+		}
+	}
+
+	// DIAGNOSTIC: gradient MAGNITUDE comparison across coefficient classes
+	// -- this is what actually determines whether BFGS's single step size
+	// behaves well across theta vs. everything else, NOT parameter value
+	// scale (which is what the earlier, failed theta_mults attempt wrongly
+	// calibrated against). Prints min/max/mean |analytic gradient| for the
+	// radial block [0,160) and the species+moment tail [166,n), for direct
+	// comparison against theta's own values printed just above. Uses
+	// dloss_predict, already computed above -- zero extra cost.
+	{
+		auto print_stats = [&](const char* label, int lo, int hi) {
+			if (lo >= hi || hi > n) return;
+			double mn = 1e300, mx = 0.0, sum = 0.0;
+			int cnt = 0;
+			for (int i = lo; i < hi; i++) {
+				double v = std::abs(dloss_predict[i]);
+				mn = std::min(mn, v);
+				mx = std::max(mx, v);
+				sum += v;
+				cnt++;
+			}
+			std::cerr << "  " << label << " [" << lo << "," << hi << "): "
+			          << "min|grad|=" << mn << " max|grad|=" << mx
+			          << " mean|grad|=" << (cnt ? sum / cnt : 0.0)
+			          << " (n=" << cnt << ")" << std::endl;
+		};
+		std::cerr << "--- gradient magnitude comparison across coefficient classes ---" << std::endl;
+		print_stats("radial ", 0, 160);
+		print_stats("theta  ", 160, 166);
+		print_stats("species+moment", 166, n);
 	}
 
 	return (rel_err_max < control_delta);

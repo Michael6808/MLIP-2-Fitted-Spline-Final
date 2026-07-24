@@ -131,8 +131,16 @@ public:
 class RadialBasis_Chebyshev_SplineCutoff : public AnyRadialBasis
 {
 private:
-	BSplineCutoff cutoff;
+	mutable BSplineCutoff cutoff;   // mutable: UpdateDomain() must be callable from RB_CalcCutoffGrad (const) to keep the knot vector in sync if min_dist/max_dist change after construction
 	int n_spline_ctrl;
+
+	// Scratch buffers for the Chebyshev recursion (T_i(ksi), T_i'(ksi)),
+	// reused across calls instead of reallocated every RB_Calc/
+	// RB_CalcCutoffGrad call -- both are hot paths, called once per
+	// neighbor. mutable because RB_CalcCutoffGrad is const but still needs
+	// to write into these.
+	mutable std::vector<double> T_buf, Td_buf;
+	mutable std::vector<double> df_dp_buf, dfder_dp_buf;
 
 public:
 	std::string GetRBTypeString() override

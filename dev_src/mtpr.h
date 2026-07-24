@@ -48,6 +48,15 @@ public:
 	std::vector<double> linear_coeffs;
 
 	std::vector<double> linear_mults;					//!< array of multiplers for basis functions
+	std::vector<double> theta_mults;					//!< fixed per-parameter scale factors for radial-basis extra
+	                                                    //!< (e.g. spline cutoff) parameters: real_theta_k = stored_theta_k * theta_mults[k].
+	                                                    //!< Computed ONCE at Load() time from theta's initial magnitude (unlike
+	                                                    //!< linear_mults, which is designed to be periodically re-scaled via
+	                                                    //!< Perform_scaling() -- theta_mults is intentionally NOT re-scaled
+	                                                    //!< mid-training, since that would require simultaneously rescaling
+	                                                    //!< BFGS's inv_hess to stay consistent, which the existing
+	                                                    //!< linear_mults/Perform_scaling mechanism does not currently do safely
+	                                                    //!< (that's why its call site is commented out in mtpr_trainer.cpp).
 	std::vector<double> max_linear;						//!< maximum absolute values of basis functions
 
 	std::vector<double> max_radial;                         	//!< maximum values of r.b.f on the training set
@@ -62,11 +71,19 @@ public:
 	void CalcBasisFuncsDers(const Neighborhood& Neighborhood);		//Linear basic functions and their derivatives calculation
 	void CalcEFSComponents(Configuration& cfg);						//Calculate the components for linear regression matrix
 	void CalcEComponents(Configuration& cfg);			//Calculate the components for linear regression matrix
-//	void CalcEFS(Configuration& cfg) override
-//	{
-//		AnyLocalMLIP::CalcEFS(cfg);
-//		cfg.features["EFS_by"] = "MultiMTP" + to_string(alpha_count);
-//	}
+	void CalcEFS(Configuration& cfg) override
+	{
+		// Sync theta ONCE per configuration here, rather than once per
+		// atom inside CalcSiteEnergyDers (which is what caused a real,
+		// avoidable slowdown -- SyncRadialBasisExtraParams involves a
+		// small heap allocation + copy, and CalcSiteEnergyDers runs once
+		// per atom, so that overhead was being paid many times over for
+		// no benefit: theta doesn't change between atoms within a single
+		// forward-pass evaluation). This is the natural once-per-config
+		// entry point AnyLocalMLIP::CalcEFS calls into.
+		SyncRadialBasisExtraParams();
+		AnyLocalMLIP::CalcEFS(cfg);
+	}
 
 	void AccumulateCombinationGrad(	const Neighborhood& nbh,
 									std::vector<double>& out_grad_accumulator,

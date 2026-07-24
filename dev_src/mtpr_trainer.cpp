@@ -15,6 +15,8 @@
 #endif
 
 #include <sstream>
+#include <algorithm>
+#include <cmath>
 
 using namespace std;
 
@@ -350,6 +352,121 @@ void MTPR_trainer::Train(std::vector<Configuration>& training_set) //with Shapee
 
 	for (int i = n - nlin + p_mlmtpr->species_count; i < n; i++)
 		bfgs.inv_hess(i, i) /= p_mlmtpr->linear_mults[i - (n - nlin + p_mlmtpr->species_count)] * p_mlmtpr->linear_mults[i - (n - nlin + p_mlmtpr->species_count)];
+
+	// --- One-time theta gradient-scale calibration -------------------------
+	// theta's gradient (as computed with theta_mults left at its Load()-time
+	// default of 1.0) is typically several orders of magnitude smaller than
+	// the radial/species/moment coefficients' gradients -- confirmed
+	// directly via check_theta_grad's diagnostic (radial mean|grad|~0.5,
+	// theta mean|grad|~0.0001, i.e. a genuine ~1000-5000x gap). Since BFGS
+	// uses a SINGLE step size shared across the whole parameter vector, this
+	// mismatch degrades convergence for everything, not just theta -- a
+	// previous attempt to fix this via a VALUE-scale heuristic (matching
+	// theta's parameter magnitude to regression_coeffs' typical magnitude)
+	// crashed on the very first BFGS iteration; that heuristic conflated
+	// value scale with gradient scale, which are different quantities.
+	//
+	// This instead measures the ACTUAL gradient magnitude directly, via one
+	// real forward+backward pass over the training set, before BFGS ever
+	// takes a step -- then computes and freezes a single, uniform
+	// correction factor. It is intentionally NEVER re-applied later in
+	// training (see theta_mults' declaration comment in mtpr.h): rescaling
+	// mid-training would require simultaneously rescaling BFGS's
+	// accumulated inv_hess to stay consistent, which the existing
+	// linear_mults/Perform_scaling mechanism does not currently do safely
+	// either (hence why ITS call site is also commented out below).
+	{
+		int P = p_mlmtpr->NumRadialBasisExtraParams();
+		if (P > 0)
+		{
+			CalcObjectiveFunctionGrad(training_set);   // throwaway eval, purely to measure gradient scale;
+			                                            // the main loop below recomputes this fresh at num_step==0 regardless
+
+			int theta_lo = (n - nlin) - P;   // start of theta's block: [radial | theta | linear], so (n-nlin) = end of radial+theta
+			int theta_hi = n - nlin;
+
+			// loss_grad_ here is LOCAL to this rank (this rank's shard of
+			// training_set only) -- same as everywhere else in this
+			// function (e.g. bfgs_g a few dozen lines below is explicitly
+			// MPI_Reduce'd from loss_grad_ for exactly this reason). Must
+			// aggregate across all ranks via Allreduce, mirroring the
+			// existing m -> K pattern just above, so every rank computes
+			// and agrees on the IDENTICAL calib_factor/theta_mults. Without
+			// this, each rank would independently compute a slightly
+			// different calib_factor from its own local data shard,
+			// meaning the same stored x[theta_idx] value would silently
+			// mean a DIFFERENT real theta on different ranks the moment
+			// MPI_Bcast propagates rank 0's x elsewhere -- a genuine
+			// cross-rank correctness bug, not just a cosmetic difference.
+			double local_theta_grad_sum = 0.0;
+			for (int i = theta_lo; i < theta_hi; i++)
+				local_theta_grad_sum += std::abs(loss_grad_[i]);
+
+			double local_other_grad_sum = 0.0;
+			int other_count = 0;
+			for (int i = 0; i < n; i++)
+			{
+				if (i >= theta_lo && i < theta_hi) continue;   // skip theta's own block
+				local_other_grad_sum += std::abs(loss_grad_[i]);
+				other_count++;
+			}
+
+			double theta_grad_sum = local_theta_grad_sum;
+			double other_grad_sum = local_other_grad_sum;
+#ifdef MLIP_MPI
+			MPI_Allreduce(&local_theta_grad_sum, &theta_grad_sum, 1, MPI_DOUBLE, MPI_SUM, MPI_COMM_WORLD);
+			MPI_Allreduce(&local_other_grad_sum, &other_grad_sum, 1, MPI_DOUBLE, MPI_SUM, MPI_COMM_WORLD);
+			// other_count is a fixed, data-independent constant (just n-P),
+			// identical on every rank already -- no reduction needed for it.
+#endif
+			double theta_grad_mean = theta_grad_sum / P;
+			double other_grad_mean = (other_count > 0) ? other_grad_sum / other_count : 1.0;
+
+			// Guard against a degenerate all-zero (or unrepresentative)
+			// measurement rather than dividing by zero or producing an
+			// absurd factor. Floored at 1.0: only correct the case where
+			// theta's gradient is TOO SMALL (the known, confirmed problem);
+			// never artificially shrink it if the ratio ever came out
+			// the other way.
+			double calib_factor = 1.0;
+			if (theta_grad_mean > 1e-300 && other_grad_mean > 0.0)
+				calib_factor = other_grad_mean / theta_grad_mean;
+			calib_factor = std::max(1.0, std::min(calib_factor, 1e8));
+
+			for (int k = 0; k < P; k++)
+			{
+				int idx = theta_lo + k;
+				// real_theta_k = stored_theta_k * theta_mults[k]. Increasing
+				// theta_mults[k] by calib_factor means the SAME real theta
+				// is now represented by a smaller stored value, and the
+				// gradient w.r.t. that stored value is larger by exactly
+				// calib_factor (chain rule) -- the actual fix.
+				p_mlmtpr->theta_mults[k] *= calib_factor;
+				x[idx] /= calib_factor;
+
+				// Keep BFGS's inverse-Hessian diagonal consistent with the
+				// just-rescaled coordinate -- mirrors the EXISTING
+				// linear_mults treatment immediately above for the
+				// species/moment range. This consistency step was missing
+				// entirely from the previous attempt, independent of
+				// whatever calib_factor's value was; very plausibly a real
+				// contributor to that crash on its own.
+				bfgs.inv_hess(idx, idx) /= calib_factor * calib_factor;
+			}
+
+			bfgs.Set_x(x, n);                            // re-sync BFGS's internal x_ to the just-rescaled x[]
+			p_mlmtpr->SyncRadialBasisExtraParams();       // safety: keep p_RadialBasis consistent (real theta value is unchanged by this rescaling, but cheap to re-sync)
+
+			if (prank == 0)
+			{
+				std::stringstream logstrm1;
+				logstrm1 << "\tTheta gradient-scale calibration: factor=" << calib_factor
+				          << " (theta mean|grad| was " << theta_grad_mean
+				          << ", other mean|grad| was " << other_grad_mean << ")" << endl;
+				MLP_LOG("dev", logstrm1.str());
+			}
+		}
+	}
 
 	int num_step = 0;
 

@@ -363,7 +363,7 @@ RadialBasis_Chebyshev_SplineCutoff::RadialBasis_Chebyshev_SplineCutoff(
 // from the constructor body, where normal virtual dispatch applies and
 // correctly resolves to our override below.
 RadialBasis_Chebyshev_SplineCutoff::RadialBasis_Chebyshev_SplineCutoff(std::ifstream& ifs)
-	: RadialBasis_Chebyshev_SplineCutoff(0.0, 1.0, 1, 100)
+	: RadialBasis_Chebyshev_SplineCutoff(0.0, 1.0, 1, 8)
 {
 	ReadRadialBasis(ifs);
 }
@@ -423,7 +423,7 @@ void RadialBasis_Chebyshev_SplineCutoff::ReadRadialBasis(std::ifstream& ifs)
 		        "not found in .mtp file; defaulting to a spline reproducing the "
 		        "standard (Rmax-r)^2 cutoff shape with n_spline_ctrl=8.\n");
 
-		n_spline_ctrl = 100;
+		n_spline_ctrl = 8;
 		cutoff.Init(min_dist, max_dist, n_spline_ctrl);
 	}
 }
@@ -460,25 +460,31 @@ void RadialBasis_Chebyshev_SplineCutoff::RB_Calc(double r)
 	}
 #endif
 
+	// Keep the spline's knot vector in sync if min_dist/max_dist changed
+	// since construction (e.g. via --update-mindist mutating these fields
+	// directly). Cheap no-op if unchanged -- see BSplineCutoff::UpdateDomain.
+	cutoff.UpdateDomain(min_dist, max_dist);
+
 	double mult = 2.0 / (max_dist - min_dist);
 	double ksi = (2 * r - (min_dist + max_dist)) / (max_dist - min_dist);
 
 	double f, f_der;
 	cutoff.Eval(r, f, f_der);
 
-	std::vector<double> T(rb_size), Td(rb_size);
-	T[0] = 1.0;  Td[0] = 0.0;
-	T[1] = ksi;  Td[1] = 1.0;
+	T_buf.resize(rb_size);   // no-op (no reallocation) once already sized correctly
+	Td_buf.resize(rb_size);
+	T_buf[0] = 1.0;  Td_buf[0] = 0.0;
+	T_buf[1] = ksi;  Td_buf[1] = 1.0;
 	for (int i = 2; i < rb_size; i++)
 	{
-		T[i]  = 2 * ksi * T[i - 1] - T[i - 2];
-		Td[i] = 2 * (T[i - 1] + ksi * Td[i - 1]) - Td[i - 2];
+		T_buf[i]  = 2 * ksi * T_buf[i - 1] - T_buf[i - 2];
+		Td_buf[i] = 2 * (T_buf[i - 1] + ksi * Td_buf[i - 1]) - Td_buf[i - 2];
 	}
 
 	for (int i = 0; i < rb_size; i++)
 	{
-		rb_vals[i] = scaling * f * T[i];
-		rb_ders[i] = scaling * (f_der * T[i] + f * Td[i] * mult);
+		rb_vals[i] = scaling * f * T_buf[i];
+		rb_ders[i] = scaling * (f_der * T_buf[i] + f * Td_buf[i] * mult);
 	}
 }
 
@@ -488,30 +494,43 @@ void RadialBasis_Chebyshev_SplineCutoff::RB_CalcCutoffGrad(double r,
 	std::vector<std::vector<double>>& d_rbvals,
 	std::vector<std::vector<double>>& d_rbders) const
 {
+	// Same domain-sync as RB_Calc -- see that function's comment.
+	cutoff.UpdateDomain(min_dist, max_dist);
+
 	double mult = 2.0 / (max_dist - min_dist);
 	double ksi = (2 * r - (min_dist + max_dist)) / (max_dist - min_dist);
 
 	double f, f_der;
-	std::vector<double> df_dp, dfder_dp;
-	cutoff.EvalWithParamGrad(r, f, f_der, df_dp, dfder_dp);
+	cutoff.EvalWithParamGrad(r, f, f_der, df_dp_buf, dfder_dp_buf);
 
-	std::vector<double> T(rb_size), Td(rb_size);
-	T[0] = 1.0;  Td[0] = 0.0;
-	T[1] = ksi;  Td[1] = 1.0;
+	T_buf.resize(rb_size);
+	Td_buf.resize(rb_size);
+	T_buf[0] = 1.0;  Td_buf[0] = 0.0;
+	T_buf[1] = ksi;  Td_buf[1] = 1.0;
 	for (int i = 2; i < rb_size; i++)
 	{
-		T[i]  = 2 * ksi * T[i - 1] - T[i - 2];
-		Td[i] = 2 * (T[i - 1] + ksi * Td[i - 1]) - Td[i - 2];
+		T_buf[i]  = 2 * ksi * T_buf[i - 1] - T_buf[i - 2];
+		Td_buf[i] = 2 * (T_buf[i - 1] + ksi * Td_buf[i - 1]) - Td_buf[i - 2];
 	}
 
-	int np = (int)df_dp.size();
-	d_rbvals.assign(rb_size, std::vector<double>(np, 0.0));
-	d_rbders.assign(rb_size, std::vector<double>(np, 0.0));
+	int np = (int)df_dp_buf.size();
+	// resize + per-row assign instead of assign(rb_size, vector<double>(np,0.0))
+	// -- avoids constructing a fresh temporary vector every call; if the
+	// caller's d_rbvals/d_rbders already have the right shape (true for the
+	// persistent buffers mtpr.cpp now passes in across the neighbor loop),
+	// this reuses existing capacity with zero heap allocation.
+	d_rbvals.resize(rb_size);
+	d_rbders.resize(rb_size);
+	for (int i = 0; i < rb_size; i++)
+	{
+		d_rbvals[i].assign(np, 0.0);
+		d_rbders[i].assign(np, 0.0);
+	}
 	for (int i = 0; i < rb_size; i++)
 		for (int k = 0; k < np; k++)
 		{
-			d_rbvals[i][k] = scaling * df_dp[k] * T[i];
-			d_rbders[i][k] = scaling * (dfder_dp[k] * T[i] + df_dp[k] * Td[i] * mult);
+			d_rbvals[i][k] = scaling * df_dp_buf[k] * T_buf[i];
+			d_rbders[i][k] = scaling * (dfder_dp_buf[k] * T_buf[i] + df_dp_buf[k] * Td_buf[i] * mult);
 		}
 }
 

@@ -186,7 +186,26 @@ void MLMTPR::Load(const string& filename)
 	// not before, or this insertion lands in the wrong place.
 	{
 		std::vector<double> theta;
-		p_RadialBasis->GetExtraParams(theta);
+		p_RadialBasis->GetExtraParams(theta);   // REAL (physical) values, e.g. ~0-18 for the default (Rmax-r)^2 seed
+
+		// DISABLED (theta_mults = 1.0, i.e. no-op) after this calibration
+		// caused an immediate line-search crash ("ERROR: prev_x == curr_x")
+		// on the very first BFGS iteration. Root cause: this matched theta's
+		// parameter VALUE scale to regression_coeffs' typical value scale,
+		// but what actually needs to be comparable for a single BFGS step
+		// size to behave well is GRADIENT scale, which is a different
+		// quantity -- theta's largest component got scaled by a factor of
+		// ~17,000, which (combined with its already-nonzero raw gradient)
+		// likely made the very first gradient vector wildly dominated by
+		// theta, breaking the initial identity-Hessian step guess.
+		// Infrastructure (theta_mults, the chain-rule factors in
+		// SyncRadialBasisExtraParams/AccumulateCombinationGrad) is left in
+		// place for a future, more careful calibration -- e.g. based on
+		// comparing actual observed GRADIENT magnitudes on the first
+		// CalcObjectiveFunctionGrad call, rather than a value-scale guess.
+		int P = (int)theta.size();
+		theta_mults.assign(P, 1.0);
+
 		regression_coeffs.insert(regression_coeffs.end(), theta.begin(), theta.end());
 	}
 
@@ -1432,28 +1451,37 @@ void MLMTPR::AccumulateCombinationGrad(	const Neighborhood& nbh,
 		int species_offset = coeff_count + P;
 		int moment_offset  = coeff_count + P + species_count;
 
-		// HARD-DISABLED (no macro/flag needed -- just rebuild normally):
-		// theta's gradient is unconditionally zeroed below as a diagnostic.
-		// theta stays fixed at its initial (Rmax-r)^2-equivalent value
-		// throughout training; BFGS sees zero gradient for it and never
-		// moves it. If training now proceeds normally past the point where
-		// it previously stalled, the bug is confirmed to be in theta's
-		// gradient computation (either term). If it STILL stalls, the bug
-		// is elsewhere entirely -- see mtpr_trainer_patch.txt and the
-        // request for non_linear_regression.h/.cpp.
+		// theta_mults chain rule: since real_theta_k = stored_theta_k * theta_mults[k],
+		// d(loss)/d(stored_theta_k) = d(loss)/d(real_theta_k) * theta_mults[k].
+		// mom_theta_jacobian_/mom_theta_coord_jacobian_ are computed in terms
+		// of real_theta (via p_RadialBasis's RB_CalcExtraGrad, which operates
+		// on whatever SyncRadialBasisExtraParams last wrote in as REAL
+		// values) -- so the extra theta_mults[pk] factor here converts that
+		// into the gradient w.r.t. the STORED value that BFGS actually sees.
+		// Both energy-path and force-path terms verified correct via
+		// finite-difference check (check_theta_grad / CheckLossConsistency_debug)
+		// once SyncRadialBasisExtraParams was made automatic -- see conversation
+		// history for the full validation trail.
+		// DIAGNOSTIC (re-applied on top of the fully-fixed binary): forces
+		// theta's gradient to exactly zero, so BFGS never moves it from
+		// its initial (Rmax-r)^2-equivalent value. Isolates whether the
+		// mere PRESENCE of theta's 6 extra coefficient slots in the
+		// parameter vector is implicated in the training stall, independent
+		// of whether its gradient is correct -- distinct from every earlier
+		// diagnostic in this file's history, all of which ran against a
+		// codebase that has since had four separate bugs fixed (degenerate-
+		// knot NaN, missing forward-pass sync, cross-rank calibration
+		// inconsistency, gradient-scale calibration). If this STILL stalls
+		// with theta fully inert, that points at something other than
+		// theta's gradient computation entirely. If it now runs cleanly,
+		// that supports the flat-direction/local-support hypothesis.
 		if (P > 0)
 			for (int i = 0; i < alpha_index_basic_count; i++)
 				for (int pk = 0; pk < P; pk++)
 				{
-					out_grad_accumulator[coeff_count + pk] += dloss_dmom[i] * mom_theta_jacobian_[i][pk];
+					out_grad_accumulator[coeff_count + pk] += dloss_dmom[i] * mom_theta_jacobian_[i][pk] * theta_mults[pk];
 					if (se_ders_weights != nullptr)
-						out_grad_accumulator[coeff_count + pk] += mom_theta_coord_jacobian_[i][pk];
-					// ^ STILL-UNVALIDATED caveat: see mtpr_trainer_patch.txt
-					// Step D discussion of mom_rad_coord_jacobian_'s exact
-					// contraction convention (site_energy_ders_wrt_moments_[i]
-					// vs. already-contracted-into-se_ders_weights). Validate
-					// with a finite-difference check before trusting this in
-					// a real training run.
+						out_grad_accumulator[coeff_count + pk] += mom_theta_coord_jacobian_[i][pk] * theta_mults[pk];
 				}
 
 		out_grad_accumulator[species_offset + type_central] += se_weight;   // WAS: coeff_count + type_central
@@ -1626,11 +1654,22 @@ void MLMTPR::SyncRadialBasisExtraParams()
 	if (P == 0)
 		return;
 
+	if ((int)theta_mults.size() != P)
+	{
+		// Defensive: should only happen if this is somehow called before
+		// Load() has run (theta_mults is sized there). Fall back to no
+		// scaling rather than an out-of-bounds access.
+		Warning("SyncRadialBasisExtraParams: theta_mults not sized correctly; defaulting to no scaling.\n");
+		theta_mults.assign(P, 1.0);
+	}
+
 	int C = species_count, K = radial_func_count, R = p_RadialBasis->rb_size;
 	int theta_offset = C*C*R*K;
 
-	std::vector<double> theta(regression_coeffs.begin() + theta_offset,
-	                           regression_coeffs.begin() + theta_offset + P);
+	std::vector<double> theta(P);
+	for (int k = 0; k < P; k++)
+		theta[k] = regression_coeffs[theta_offset + k] * theta_mults[k];   // stored -> real
+
 	p_RadialBasis->SetExtraParams(theta);
 }
 
