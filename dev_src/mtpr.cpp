@@ -1458,30 +1458,29 @@ void MLMTPR::AccumulateCombinationGrad(	const Neighborhood& nbh,
 		// on whatever SyncRadialBasisExtraParams last wrote in as REAL
 		// values) -- so the extra theta_mults[pk] factor here converts that
 		// into the gradient w.r.t. the STORED value that BFGS actually sees.
-		// Both energy-path and force-path terms verified correct via
-		// finite-difference check (check_theta_grad / CheckLossConsistency_debug)
-		// once SyncRadialBasisExtraParams was made automatic -- see conversation
-		// history for the full validation trail.
-		// DIAGNOSTIC (re-applied on top of the fully-fixed binary): forces
-		// theta's gradient to exactly zero, so BFGS never moves it from
-		// its initial (Rmax-r)^2-equivalent value. Isolates whether the
-		// mere PRESENCE of theta's 6 extra coefficient slots in the
-		// parameter vector is implicated in the training stall, independent
-		// of whether its gradient is correct -- distinct from every earlier
-		// diagnostic in this file's history, all of which ran against a
-		// codebase that has since had four separate bugs fixed (degenerate-
-		// knot NaN, missing forward-pass sync, cross-rank calibration
-		// inconsistency, gradient-scale calibration). If this STILL stalls
-		// with theta fully inert, that points at something other than
-		// theta's gradient computation entirely. If it now runs cleanly,
-		// that supports the flat-direction/local-support hypothesis.
+		// NOTE: re-verify with a finite-difference check
+		// (CheckLossConsistency_debug) after any change to this block --
+		// the force-path term below was previously missing its
+		// site_energy_ders_wrt_moments_[i] factor and passed casual
+		// inspection for a long time.
 		if (P > 0)
 			for (int i = 0; i < alpha_index_basic_count; i++)
 				for (int pk = 0; pk < P; pk++)
 				{
+					// energy path + force cross-terms (dloss_dmom already
+					// contains both, exactly as in the radial block above)
 					out_grad_accumulator[coeff_count + pk] += dloss_dmom[i] * mom_theta_jacobian_[i][pk] * theta_mults[pk];
+
+					// force path: d(force_j)/dtheta = sum_i dE/dmom_i * d2(mom_i)/dr_j dtheta.
+					// mom_theta_coord_jacobian_ is d2(mom_i)/dr_j dtheta contracted
+					// with se_ders_weights -- the dE/dmom_i factor
+					// (site_energy_ders_wrt_moments_[i]) must be applied HERE,
+					// exactly as the radial force path does with
+					// mom_rad_coord_jacobian_ a few lines above. It was missing,
+					// which made d(loss)/d(theta) wrong whenever force-weight != 0
+					// and destabilized the BFGS linesearch.
 					if (se_ders_weights != nullptr)
-						out_grad_accumulator[coeff_count + pk] += mom_theta_coord_jacobian_[i][pk] * theta_mults[pk];
+						out_grad_accumulator[coeff_count + pk] += site_energy_ders_wrt_moments_[i] * mom_theta_coord_jacobian_[i][pk] * theta_mults[pk];
 				}
 
 		out_grad_accumulator[species_offset + type_central] += se_weight;   // WAS: coeff_count + type_central

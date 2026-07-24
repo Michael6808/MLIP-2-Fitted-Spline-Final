@@ -8,6 +8,7 @@
 
 #include <string>
 #include <iostream>
+#include <cmath>
 #include "bfgs.h"
 
 
@@ -17,6 +18,27 @@
 //! Internally, it changes the protected members
 //! alpha and if outside linesearch then it changes p.
 const Array1D& BFGS::Iterate(double f, const Array1D& g) {
+    // --- Non-finite guard -------------------------------------------------
+    // If the trial point produced inf/NaN loss or gradient (e.g. an
+    // overly long step blew the model up), do NOT let it reach the Wolfe
+    // test, UpdateInvHess, or Linesearch::Iterate: NaN fails every
+    // comparison, so a NaN f is mis-classified as "Wolfe satisfied", the
+    // inverse Hessian gets poisoned with NaNs, and the linesearch then
+    // cycles forever without ever terminating (observed as a silent
+    // training stall). Instead, treat it exactly like "step too far":
+    // back off along the current search direction.
+    {
+        bool bad = !std::isfinite(f);
+        for (int i = 0; !bad && i < size; i++)
+            if (!std::isfinite(g[i])) bad = true;
+        if (bad) {
+            if (f_start == HUGE_DOUBLE)
+                ERROR("BFGS: non-finite f or g at the starting point.");
+            is_in_linesearch_ = true;
+            return ReduceStep(0.25);
+        }
+    }
+
     p_dot_g = ScalarProd(&g[0], &p[0]);
 
     // checking Wolfe conditions for the function
@@ -87,6 +109,26 @@ for (int i = 0; i<size; i++)
 
     // if py==0 then this is the very first iteration and no updating inv_hess needed
 if (py == 0) return;
+
+    // Curvature-condition safeguard: the BFGS update divides by py (and
+    // py^2). Along nearly-flat directions of the objective -- which a
+    // trainable cutoff introduces, since scaling the whole spline up while
+    // scaling radial coefficients down is (up to the tiny 1e-9
+    // orthonormality penalty) a symmetry of the loss -- py can be
+    // arbitrarily close to zero or even negative. The unguarded update
+    // then multiplies the inverse Hessian by ~1/py^2, producing enormous
+    // or non-descent steps, overflow, and ultimately a stalled
+    // linesearch. Standard practice: skip the update unless the
+    // curvature condition holds with some margin.
+    {
+        double ss = 0.0, yy = 0.0;
+        for (int i = 0; i < size; i++) {
+            ss += alpha * p[i] * alpha * p[i];
+            yy += delta_grad[i] * delta_grad[i];
+        }
+        if (!(py > 1e-10 * std::sqrt(ss * yy)))
+            return; // keep the previous (still SPD) approximation
+    }
 
 FillWithZero(yC);
 for (int i = 0; i<size; i++) {
