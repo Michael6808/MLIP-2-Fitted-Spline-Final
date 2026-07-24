@@ -65,8 +65,7 @@ if (k < n_ctrl - 2)                  // only free (non-clamped) points
 ```
 
 `BasisFunsAndDers` is the standard NURBS-book Cox–de Boor evaluation, with a
-0/0 → 0 convention at the repeated boundary knots (a legitimately degenerate case
-for clamped splines, and the source of an earlier NaN in the derivative path).
+0/0 → 0 convention at the repeated boundary knots.
 `UpdateDomain` rebuilds the knot vector without touching the control points if
 `min_dist`/`max_dist` change after construction (e.g. `--update-mindist`).
 
