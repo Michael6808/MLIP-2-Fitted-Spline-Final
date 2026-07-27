@@ -48,26 +48,147 @@ int NumFreeParams() const { return n_ctrl - 2; }
 `Init()` seeds the free control points to emulate `(Rmax − r)²`, so training
 starts from the stock behavior and BFGS reshapes it from there.
 
+### 1.1 Why the gradient is free: linearity in the control points
+
 The property the whole gradient scheme rests on: **a B-spline is linear in its
-control points**. Therefore `∂f(r)/∂c_k` is just the k-th basis function value at
-`r`, and `∂f'(r)/∂c_k` its derivative — no autodiff or finite differences needed.
-`EvalWithParamGrad` returns both, restricted to the free (non-clamped) points:
+control points**. As a formula, the spline is
+
+```
+f(r) = Σ_k  N_k(r) · c_k
+```
+
+where the `c_k` are the control points (the trainable θ) and the `N_k(r)` are the
+basis functions. The crucial detail is that the basis functions depend only on
+the knot vector and the degree — never on the control points (the knots are
+built by `Init()`/`BuildClampedKnotVector()` from `[r_min, r_max]` and `n_ctrl`
+alone). So the control points enter `f(r)` purely as weights on fixed shape
+functions, exactly like the coefficients of a linear regression `y = Σ β_k x_k`
+where the "features" are the values `N_k(r)`. Differentiate the sum with respect
+to one control point and everything else drops out:
+
+```
+∂f(r)/∂c_k = N_k(r)        ∂f'(r)/∂c_k = N'_k(r)
+```
+
+The gradient of the spline with respect to a parameter *is a number the code was
+already computing just to evaluate the spline*. Contrast a nonlinearly
+parameterized cutoff — say a Gaussian envelope `exp(−(r−μ)²/σ²)` with fitted
+`σ` — where `∂f/∂σ` is a genuinely different expression that must be derived and
+coded separately (or handled by autodiff, or finite differences with their
+step-size headaches and extra cost per parameter). Linearity makes the very
+first link of the chain rule a lookup instead of a computation, and it is exact.
+
+`EvalWithParamGrad` implements exactly this: `BasisFunsAndDers` computes `N[]`
+and `dN[]` (needed anyway for `val`/`der`), and the same numbers are copied into
+the gradient outputs, restricted to the free (non-clamped) points:
 
 ```cpp
 // bspline_cutoff.h, EvalWithParamGrad()
-val += N[i] * c;
+val += N[i] * c;          // evaluating the spline...
 der += dN[i] * c;
-if (k < n_ctrl - 2)                  // only free (non-clamped) points
+if (k < n_ctrl - 2)       // ...and its parameter gradient is the same N, dN
 {
     dval_dp[k] = N[i];
     dder_dp[k] = dN[i];
 }
 ```
 
-`BasisFunsAndDers` is the standard NURBS-book Cox–de Boor evaluation, with a
-0/0 → 0 convention at the repeated boundary knots.
-`UpdateDomain` rebuilds the knot vector without touching the control points if
-`min_dist`/`max_dist` change after construction (e.g. `--update-mindist`).
+The `k < n_ctrl - 2` guard is the clamping from above: the last two control
+points aren't free parameters, so they get no gradient slots. Also note the loop
+runs over only `degree + 1 = 4` values of `i`: B-spline basis functions have
+**local support**, so at any given `r` only 4 of the `n_ctrl` basis functions are
+nonzero and `dval_dp` has at most 4 nonzero entries. Each neighbor distance only
+"informs" the handful of control points whose support covers it — which also
+means that at large `n_ctrl`, control points sitting in gaps of the radial
+distance distribution receive no gradient and never move.
+
+### 1.2 `BasisFunsAndDers`: Cox–de Boor and the 0/0 → 0 convention
+
+`BasisFunsAndDers` is the standard NURBS-book Cox–de Boor evaluation (Piegl &
+Tiller, *The NURBS Book*, Algorithms A2.2/A2.3). Degree-0 basis functions are
+indicator boxes on single knot intervals, and each higher degree blends two
+neighbors from the degree below:
+
+```
+N_{i,j}(r) = (r − u_i)/(u_{i+j} − u_i) · N_{i,j−1}(r)
+           + (u_{i+j+1} − r)/(u_{i+j+1} − u_{i+1}) · N_{i+1,j−1}(r)
+```
+
+In the code this is the triangular `ndu` table build; `FindSpan` first locates
+the active knot span by binary search, and thanks to local support the whole
+table is 4×4, fixed-size `std::array`, zero heap allocation — deliberate, since
+this runs once per neighbor per atom per BFGS evaluation.
+
+Both terms of the recursion divide by a *knot difference*. For distinct knots
+those are always positive, but this spline is clamped:
+`BuildClampedKnotVector` deliberately repeats the boundary knot
+`degree + 1 = 4` times at each end — that repetition is what makes the spline
+interpolate its end control points (the property the whole `f(Rmax) = 0`,
+`f'(Rmax) = 0` construction relies on). The price is that knot differences
+spanning only repeated knots are exactly zero, so when `r` sits at or near a
+boundary the recursion produces `0/0`. Mathematically this isn't undefined — the
+numerator (a basis function with zero-width support) is also zero, so the term
+contributes nothing — and the universal convention is to define it as 0. The
+code enforces that with explicit guards in both the table build and the
+derivative formula:
+
+```cpp
+// bspline_cutoff.h, BasisFunsAndDers()
+double temp = (ndu[j][r_] != 0.0) ? (ndu[r_][j - 1] / ndu[j][r_]) : 0.0;
+...
+double term1 = (r_ > 0 && denom1 != 0.0) ? ndu[r_ - 1][pk] / denom1 : 0.0;
+double term2 = (r_ <= pk && denom2 != 0.0) ? ndu[r_][pk] / denom2 : 0.0;
+dN[r_] = degree * (term1 - term2);
+```
+
+Without the guards, IEEE `0.0/0.0 = NaN` rides the chain rule up through
+`d_rbvals` → `mom_theta_jacobian_` → the loss gradient and poisons BFGS. This
+was hit in practice (in the derivative path specifically), and it is not an
+exotic case: `--update-mindist` sets `min_dist` to the smallest distance
+actually *observed* in the training data, so some neighbor sits essentially
+exactly on the boundary knot.
+
+### 1.3 `UpdateDomain`: keeping the knots honest
+
+The knot vector is built from `[r_min, r_max]` once, in `Init()`, at
+construction. But MLIP can mutate `AnyRadialBasis::min_dist` *after*
+construction — concretely, the `--update-mindist` option in `Train_MTPR`:
+
+```cpp
+// mtpr_train.cpp
+mtpr.p_RadialBasis->min_dist = 0.99 * total_min_dist;
+```
+
+That writes the base-class field directly; nothing notifies the `BSplineCutoff`
+inside the derived radial basis. Without a resync, every subsequent `RB_Calc`
+would evaluate against a **stale knot vector** tied to the original domain —
+`FindSpan` would silently clamp any `r` outside the old range, and the spline
+geometry would no longer match the domain the rest of the basis believes in. No
+crash; just quietly wrong numbers.
+
+So `RB_Calc` and `RB_CalcCutoffGrad` both open with
+`cutoff.UpdateDomain(min_dist, max_dist)`, and `UpdateDomain` does the minimal
+correct thing — rebuild the knots for the new interval, leave the control points
+alone:
+
+```cpp
+// bspline_cutoff.h, UpdateDomain()
+if (new_r_min == r_min && new_r_max == r_max)
+    return;                     // two double compares; free when nothing changed
+r_min = new_r_min;
+r_max = new_r_max;
+BuildClampedKnotVector();
+// coeffs intentionally left untouched
+```
+
+Preserving `coeffs` matters because the alternative — re-running `Init()` —
+would reset every control point to the `(Rmax−r)²` seed and discard whatever
+cutoff shape training had learned; rebuilding only the knots stretches the
+learned shape onto the new domain instead. And the early-out at the top is why
+it's safe to call unconditionally on every evaluation rather than trying to
+detect domain changes at their (unknowable) mutation sites: the no-change case
+costs two comparisons, and the one time the domain does shift, it's caught at
+the next evaluation with no coordination required.
 
 ---
 
@@ -130,15 +251,56 @@ stock potentials completely unaffected.
 
 ## 3. Where theta lives: the flat parameter vector (`mtpr.cpp` / `mtpr.h`)
 
-BFGS optimizes a single flat vector, `MLMTPR::regression_coeffs`. Its layout is:
+### 3.1 Why one flat vector
+
+BFGS knows no physics. Its entire interface is: given a point `x ∈ ℝⁿ`, a scalar
+`f(x)`, and a gradient `g(x) ∈ ℝⁿ`, produce a new `x`. The training loop honors
+that contract literally — the model's coefficient array is handed over as a raw
+pointer and treated as an anonymous vector from then on:
+
+```cpp
+// non_linear_regression.cpp, Train()
+int size = p_mlip->CoeffCount();
+double *x = p_mlip->Coeff();        // == &regression_coeffs[0]
+...
+bfgs.Set_x(x, size);
+```
+
+So every trainable number in the model, whatever its physical meaning, must live
+at a fixed index of one contiguous array — and the gradient code must write
+∂L/∂(that number) at the **same** index of `loss_grad_`. `regression_coeffs` is
+that array; the "layout" is the contract about which index means what.
+
+### 3.2 The layout
+
+Four parameter families share the vector:
 
 ```
-[ radial coeffs (C*C*K*R) | theta (P) | species consts (C) | moment coeffs (alpha_count-1) ]
+index:  0 ..................... CCKR-1 | CCKR .. CCKR+P-1 | +C        | +alpha_count-1
+        [ radial coeffs c_{s1,s2,mu,xi} | theta (spline)   | species   | moment coeffs ]
+                     nonlinear          |    nonlinear     |      linear tail
 ```
 
-Theta is inserted **between** the radial block and the linear tail during
-`Load()`, immediately after the radial coefficients are read and *before*
-`DistributeCoeffs()` appends the linear tail:
+* **Radial coefficients** (`C·C·K·R`): for each ordered species pair and each of
+  the `K` radial functions, the `R` Chebyshev expansion weights. Nonlinear
+  parameters (moments get multiplied together downstream).
+* **Theta** (`P = n_ctrl − 2`): the spline's free control points. Also nonlinear.
+* **Species constants** (`C`): per-species site-energy shifts.
+* **Moment coefficients** (`alpha_count − 1`): weights on the scalar basis
+  functions. The last two blocks are the "linear tail" — the site energy is
+  exactly linear in them, which is why `TrainLinear` can solve for them in
+  closed form (an SLAE) with the nonlinear blocks frozen.
+
+Concrete example: one species, `K = 8`, `R = 8`, `n_ctrl = 8`, `alpha_count =
+121` gives `64 | 6 | 1 | 120` → 191 parameters, theta at indices 64–69.
+
+### 3.3 How `Load()` assembles it, in order
+
+The layout is a *consequence of construction order*, not a declared schema —
+which is exactly why insertion position matters. `Load()` proceeds:
+
+1. Radial coefficients are read (or defaulted): vector size `C·C·K·R`.
+2. Theta is pulled out of the radial basis and appended:
 
 ```cpp
 // mtpr.cpp, Load()
@@ -149,26 +311,70 @@ theta_mults.assign(P, 1.0);
 regression_coeffs.insert(regression_coeffs.end(), theta.begin(), theta.end());
 ```
 
-The placement matters: `MTPR_trainer`'s linear solver locates the linear tail by
-counting backward from `regression_coeffs.size()`, so theta must not sit *after*
-the tail. Correspondingly, every accessor that walks past the radial block was
-given a `+P` offset. The linear-coefficient view:
+   At this instant the vector is `[radial | theta]`. Note the direction of
+   information flow: the `.mtp` file (via `ReadRadialBasis`) is the authority on
+   theta's values; this step mirrors them into the flat vector so BFGS can touch
+   them.
+3. `DistributeCoeffs()` appends the linear tail to *whatever is currently there*:
+
+```cpp
+// mtpr.h, DistributeCoeffs()
+int radial_size = (int)regression_coeffs.size();   // == C*C*K*R + P at this point
+regression_coeffs.resize(radial_size + alpha_count + max_comp);
+```
+
+   The variable is *named* `radial_size`, but it really means "everything before
+   the linear tail" — because theta was inserted first, the tail lands after it
+   automatically. Inserting theta after `DistributeCoeffs()` instead would give
+   `[radial | species | moments | theta]` and break the invariant below.
+
+### 3.4 Why theta must precede the tail
+
+Two pieces of code locate the linear tail *positionally* rather than by name.
+`MTPR_trainer`'s linear solver finds it by counting **backward** from
+`regression_coeffs.size()` (i.e. `size − (alpha_count + species_count − 1)`), so
+anything appended after the tail would shift what it thinks are linear
+coefficients. And `LinCoeff()` finds it by counting **forward** past everything
+nonlinear — which is where the `+P` shows up:
 
 ```cpp
 // mtpr.h, LinCoeff()
 int Rsize = p_RadialBasis->rb_size * species_count * species_count * radial_func_count
-    + p_RadialBasis->NumExtraParams();
+    + p_RadialBasis->NumExtraParams();   // skip radial AND theta
 ```
 
-and the per-basis-function rescaling used during training:
+With `[radial | theta | tail]`, both methods agree on where the tail is. Without
+the `+ NumExtraParams()`, `LinCoeff` would start reading `P` slots too early —
+handing `TrainLinear`/`Rescale` a "linear coefficient" vector whose first `P`
+entries are actually spline control points, and the linear solve would then
+*write* its solution partially into theta. That silent-corruption class is what
+the `+P` audit was about. Same pattern in the per-basis-function rescaling used
+during training — read the index left to right as a walk through the layout
+(skip radial, skip theta, skip species constants, land on moment coefficient
+`j`):
 
 ```cpp
 // mtpr.cpp, Perform_scaling()
 regression_coeffs[C*C*R*K + P + j + species_count] *= linear_mults[j];
 ```
 
-`CoeffCount()` is simply `regression_coeffs.size()`, so BFGS automatically sees
-the `P` extra dimensions.
+The economical part of the design: because `CoeffCount()` is simply
+`regression_coeffs.size()`, nothing downstream needed to be told about theta.
+`Set_x`, `loss_grad_.resize(CoeffCount())`, `bfgs_g`, the MPI reductions — all
+sized themselves to the larger count automatically. The only code that has to
+*know* about theta is the code that computes its gradient
+(`AccumulateCombinationGrad` writing into `[coeff_count, coeff_count+P)`, §6)
+and the accessors that step over it. For any basis with `P = 0` every one of
+these expressions degenerates to the stock code exactly (`+0` offsets,
+zero-length insert), which is the mechanism guaranteeing existing radial bases
+are untouched.
+
+One asymmetry to keep in mind: theta exists in **two places** — the flat vector
+(which BFGS mutates) and `BSplineCutoff::coeffs` inside the radial basis (which
+`RB_Calc` reads). The flat vector is the master copy during training;
+`SyncRadialBasisExtraParams()` (§4) is the one-way bridge pushing it into the
+spline before every evaluation. The reverse direction happens exactly once, at
+the `GetExtraParams` call in `Load()`.
 
 ### `theta_mults`
 
@@ -335,7 +541,7 @@ int moment_offset  = coeff_count + P + species_count;
 
 ## 7. The optimizer (`non_linear_regression.cpp` + `bfgs.cpp`)
 
-The training loop evaluates loss and gradient over the 
+The training loop evaluates loss and gradient over the (MPI-distributed)
 training set, reduces to rank 0, and feeds BFGS:
 
 ```cpp
