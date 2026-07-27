@@ -104,8 +104,7 @@ distance distribution receive no gradient and never move.
 
 ### 1.2 `BasisFunsAndDers`: Cox–de Boor and the 0/0 → 0 convention
 
-`BasisFunsAndDers` is the standard NURBS-book Cox–de Boor evaluation (Piegl &
-Tiller, *The NURBS Book*, Algorithms A2.2/A2.3). Degree-0 basis functions are
+`BasisFunsAndDers` is the standard NURBS-book Cox–de Boor evaluation. Degree-0 basis functions are
 indicator boxes on single knot intervals, and each higher degree blends two
 neighbors from the degree below:
 
