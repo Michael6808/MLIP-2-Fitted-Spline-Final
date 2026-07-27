@@ -335,7 +335,7 @@ int moment_offset  = coeff_count + P + species_count;
 
 ## 7. The optimizer (`non_linear_regression.cpp` + `bfgs.cpp`)
 
-The training loop evaluates loss and gradient over the (MPI-distributed)
+The training loop evaluates loss and gradient over the 
 training set, reduces to rank 0, and feeds BFGS:
 
 ```cpp
@@ -417,24 +417,3 @@ Putting it together, one training run does:
 5. **`TrainLinear` + `Rescale` again**, then **`mtpr.Save(trained_fnm)`** — which
    syncs theta and writes `n_spline_ctrl`/`spline_params` back out via
    `WriteRadialBasis`, so the fitted cutoff round-trips through the file format.
-
----
-
-## 9. Known structural caveat: the amplitude gauge
-
-Because the model is (radial coeffs) × `f(r)` × (Chebyshev), the overall
-amplitude of `f` is redundant with the norm of the radial coefficients (and with
-`mtpr.scaling`, which `Rescale` optimizes separately). Only the orthonormality
-penalty at `1e-9` pins it, so BFGS sees a near-flat direction. The curvature
-guard in §7 makes this safe, but the clean structural fix is to remove the
-freedom: pin `c[0]` at its seed value in `BSplineCutoff` (treat it like the two
-clamped end points, `NumFreeParams() → n_ctrl - 3`), making the spline
-shape-only. Note this changes the `spline_params` count in the file format, so
-previously saved potentials would need migrating.
-
-## 10. Verifying a change to the gradient
-
-`NonLinearRegression::CheckLossConsistency_debug` finite-differences the loss
-against the analytic gradient. After touching anything in §6, run it **with a
-nonzero force weight** — the force-path theta term is invisible to an
-energy-only check, which is how the missing factor survived earlier validation.
