@@ -48,7 +48,7 @@ int NumFreeParams() const { return n_ctrl - 2; }
 `Init()` seeds the free control points to emulate `(Rmax − r)²`, so training
 starts from the stock behavior and BFGS reshapes it from there.
 
-### 1.1 Why the gradient is free: linearity in the control points
+### 1.1 Linearity in the control points
 
 The property the whole gradient scheme rests on: **a B-spline is linear in its
 control points**. As a formula, the spline is
@@ -70,12 +70,10 @@ to one control point and everything else drops out:
 ∂f(r)/∂c_k = N_k(r)        ∂f'(r)/∂c_k = N'_k(r)
 ```
 
-The gradient of the spline with respect to a parameter *is a number the code was
-already computing just to evaluate the spline*. Contrast a nonlinearly
+The gradient of the spline with respect to a parameter. Contrast a nonlinearly
 parameterized cutoff — say a Gaussian envelope `exp(−(r−μ)²/σ²)` with fitted
 `σ` — where `∂f/∂σ` is a genuinely different expression that must be derived and
-coded separately (or handled by autodiff, or finite differences with their
-step-size headaches and extra cost per parameter). Linearity makes the very
+coded separately. Linearity makes the very
 first link of the chain rule a lookup instead of a computation, and it is exact.
 
 `EvalWithParamGrad` implements exactly this: `BasisFunsAndDers` computes `N[]`
