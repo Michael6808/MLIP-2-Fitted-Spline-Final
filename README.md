@@ -623,4 +623,5 @@ Putting it together, one training run does:
 
 ## 9. Continuation from Hardcoded Cutoffs
 
-Each of the previously encoded cutoff functions that have been tested for implementation with MLIP-2 have also been given within this directory under the same MLIP-2 build. Check the mtpr.cpp file for how to call these different cutoff functions.
+Each of the previously encoded cutoff functions that have been tested for implementation with MLIP-2 have also been given within this directory under the same MLIP-2 build. Check the mtpr.cpp file for how to call these different cutoff functions including the RANN, Cosine, Cubic, Quartic, Quintic, and the Non-fitted Spline.
+
