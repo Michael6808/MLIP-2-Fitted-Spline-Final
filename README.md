@@ -623,5 +623,5 @@ Putting it together, one training run does:
 
 ## 9. Continuation/consolidation of data
 
-Each of the previously encoded cutoff functions that have been tested for implementation with MLIP-2 have also been given within this directory under the same MLIP-2 build. Check the mtpr.cpp file for how to call these different cutoff functions including the RANN, Cosine, Cubic, Quartic, Quintic, and the Non-fitted Spline. The zip files for BaseMTP.zip and SplineMTP2.zip contain the lammps data runs and the potentials that we used to complete those runs.
+Each of the previously encoded cutoff functions that have been tested for implementation with MLIP-2 have also been given within this directory under the same MLIP-2 build. Check the mtpr.cpp file for how to call these different cutoff functions including the RANN, Cosine, Cubic, Quartic, Quintic, and the Non-fitted Spline. The zip files for BaseMTP.zip and SplineMTP2.zip contain the lammps data runs and the potentials that we used to complete those runs. The validation_runs.zip folder consists the MTP runs for BaseMTP and the SplineMTP with the potential files and folders containing the RMSE values for each run.
 
