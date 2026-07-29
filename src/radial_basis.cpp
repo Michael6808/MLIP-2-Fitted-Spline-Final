@@ -329,6 +329,224 @@ void RadialBasis_Chebyshev::RB_Calc(double r)
 	}
 }
 
+void RadialBasis_Cosine::RB_Calc(double r){
+#ifdef MLIP_DEBUG
+	if (r < min_dist) {
+		Warning("RadialBasis: r<min_dist. r = " + to_string(r) +
+			", min_dist = " + to_string(min_dist) + '\n');
+	}
+	if (r > max_dist) {
+		ERROR("RadialBasis: r>MaxDist !!!. r = " + to_string(r) +
+			", min_dist = " + to_string(min_dist) + '\n');
+	}
+#endif
+
+	if (r < min_dist)
+		r = min_dist;
+
+	double mult = 2.0 / (max_dist - min_dist);
+	double ksi = (2 * r - (min_dist + max_dist)) / (max_dist - min_dist);
+	double pi = 3.1415926;
+	double fc = 0.5*(std::cos((pi*r)/max_dist)+1);
+  	double dfc = (-0.5*pi*std::sin((pi*r)/max_dist))/max_dist;
+
+	rb_vals[0] = scaling * fc;
+	rb_ders[0] = scaling * dfc;
+	rb_vals[1] = scaling * (ksi * fc);
+	rb_ders[1] = scaling * (mult * fc + ksi * dfc);
+	for (int i = 2; i < rb_size; i++) {
+		rb_vals[i] = 2 * ksi*rb_vals[i - 1] - rb_vals[i - 2];
+		rb_ders[i] = 2 * (mult * rb_vals[i - 1] + ksi * rb_ders[i - 1]) - rb_ders[i - 2];
+	}
+	if (r == min_dist)
+		for (int i = 0; i < rb_size; i++)
+			rb_ders[i] = 0.0;
+}
+
+void RadialBasis_Cubic::RB_Calc(double r){
+#ifdef MLIP_DEBUG
+	if (r < min_dist) {
+		Warning("RadialBasis: r<min_dist. r = " + to_string(r) +
+			", min_dist = " + to_string(min_dist) + '\n');
+	}
+	if (r > max_dist) {
+		ERROR("RadialBasis: r>MaxDist !!!. r = " + to_string(r) +
+			", min_dist = " + to_string(min_dist) + '\n');
+	}
+#endif
+
+	double mult = 2.0 / (max_dist - min_dist);
+	double ksi = (2 * r - (min_dist + max_dist)) / (max_dist - min_dist);
+	double fc = (r - max_dist)*(r - max_dist)*(r - max_dist);
+	double dfc = -3 * (r - max_dist)*(r - max_dist);
+
+
+	rb_vals[0] = scaling * fc;
+	rb_ders[0] = scaling * dfc;
+	rb_vals[1] = scaling * (ksi*fc);
+	rb_ders[1] = scaling * (mult * fc + ksi*dfc);
+	for (int i = 2; i < rb_size; i++) {
+		rb_vals[i] = 2 * ksi*rb_vals[i - 1] - rb_vals[i - 2];
+		rb_ders[i] = 2 * (mult * rb_vals[i - 1] + ksi * rb_ders[i - 1]) - rb_ders[i - 2];
+	}
+}
+
+void RadialBasis_Quartic::RB_Calc(double r){
+#ifdef MLIP_DEBUG
+	if (r < min_dist) {
+		Warning("RadialBasis: r<min_dist. r = " + to_string(r) +
+			", min_dist = " + to_string(min_dist) + '\n');
+	}
+	if (r > max_dist) {
+		ERROR("RadialBasis: r>MaxDist !!!. r = " + to_string(r) +
+			", min_dist = " + to_string(min_dist) + '\n');
+	}
+#endif
+
+	double mult = 2.0 / (max_dist - min_dist);
+	double ksi = (2 * r - (min_dist + max_dist)) / (max_dist - min_dist);
+	double fc = (r - max_dist)*(r - max_dist)*(r - max_dist)*(r - max_dist);
+	double dfc = -4*(r - max_dist)*(r - max_dist)*(r - max_dist);
+
+	rb_vals[0] = scaling * fc;
+	rb_ders[0] = scaling * dfc;
+	rb_vals[1] = scaling * (ksi*fc);
+	rb_ders[1] = scaling * (mult * fc + ksi*dfc);
+	for (int i = 2; i < rb_size; i++) {
+		rb_vals[i] = 2 * ksi*rb_vals[i - 1] - rb_vals[i - 2];
+		rb_ders[i] = 2 * (mult * rb_vals[i - 1] + ksi * rb_ders[i - 1]) - rb_ders[i - 2];
+	}
+}
+
+void RadialBasis_Quintic::RB_Calc(double r){
+
+#ifdef MLIP_DEBUG
+	if (r < min_dist) {
+		Warning("RadialBasis: r<min_dist. r = " + to_string(r) +
+			", min_dist = " + to_string(min_dist) + '\n');
+	}
+	if (r > max_dist) {
+		ERROR("RadialBasis: r>MaxDist !!!. r = " + to_string(r) +
+			", min_dist = " + to_string(min_dist) + '\n');
+	}
+#endif
+
+	double mult = 2.0 / (max_dist - min_dist);
+	double ksi = (2 * r - (min_dist + max_dist)) / (max_dist - min_dist);
+	double fc = (r - max_dist)*(r - max_dist)*(r - max_dist)*(r - max_dist)*(r - max_dist);
+	double dfc = -5 * (r - max_dist)*(r - max_dist)*(r - max_dist)*(r - max_dist);
+
+	rb_vals[0] = scaling * fc;
+	rb_ders[0] = scaling * dfc;
+	rb_vals[1] = scaling * (ksi*fc);
+	rb_ders[1] = scaling * (mult * fc + ksi*dfc);
+	for (int i = 2; i < rb_size; i++) {
+		rb_vals[i] = 2 * ksi*rb_vals[i - 1] - rb_vals[i - 2];
+		rb_ders[i] = 2 * (mult * rb_vals[i - 1] + ksi * rb_ders[i - 1]) - rb_ders[i - 2];
+	}
+}
+
+void RadialBasis_ThreeHalves::RB_Calc(double r){
+#ifdef MLIP_DEBUG
+	if (r < min_dist) {
+		Warning("RadialBasis: r<min_dist. r = " + to_string(r) +
+			", min_dist = " + to_string(min_dist) + '\n');
+	}
+	if (r > max_dist) {
+		ERROR("RadialBasis: r>MaxDist !!!. r = " + to_string(r) +
+			", min_dist = " + to_string(min_dist) + '\n');
+	}
+#endif
+
+	double mult = 2.0 / (max_dist - min_dist);
+	double ksi = (2 * r - (min_dist + max_dist)) / (max_dist - min_dist);
+
+	rb_vals[0] = scaling * (1 * std::pow((r - max_dist), 3/2));
+	rb_ders[0] = scaling * (-3/2) * std::pow((r - max_dist), 1/2);
+	rb_vals[1] = scaling * (ksi*std::pow((r - max_dist), 3/2));
+	rb_ders[1] = scaling * (mult * std::pow((r - max_dist), 3/2) + ksi*(-3/2) * std::pow((r - max_dist), 1/2));
+	for (int i = 2; i < rb_size; i++) {
+		rb_vals[i] = 2 * ksi*rb_vals[i - 1] - rb_vals[i - 2];
+		rb_ders[i] = 2 * (mult * rb_vals[i - 1] + ksi * rb_ders[i - 1]) - rb_ders[i - 2];
+	}
+}
+
+void RadialBasis_SplineNF::RB_Calc(double r){
+#ifdef MLIP_DEBUG
+    if (r < min_dist) {
+        Warning("RadialBasis: r<min_dist. r = " + to_string(r) +
+            ", min_dist = " + to_string(min_dist) + '\n');
+    }
+    if (r > max_dist) {
+        ERROR("RadialBasis: r>MaxDist !!!. r = " + to_string(r) +
+            ", min_dist = " + to_string(min_dist) + '\n');
+    }
+#endif
+
+
+    if (r < min_dist)
+        r = min_dist;
+
+    double mult = 2.0 / (max_dist - min_dist);
+    double ksi = (2 * r - (min_dist + max_dist)) / (max_dist - min_dist);
+    double scaledvalue = ((r-min_dist)/(max_dist-min_dist));
+
+    std::vector<double> X = {0.0, 0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 1.0};
+    std::vector<double> Y = {1.0, 0.81, 0.64, 0.49, 0.36, 0.25, 0.16, 0.09, 0.04, 0.01, 0.0};
+
+    tk::spline s;
+
+    s.set_boundary(
+        tk::spline::second_deriv, 0.0,
+        tk::spline::first_deriv, 0.0
+    );
+
+    s.set_points(X,Y);
+
+    double fc = s(scaledvalue);
+    double dfc = s.deriv(1,scaledvalue);
+
+    
+    rb_vals[0] = scaling * fc;
+    rb_ders[0] = scaling * dfc;
+    rb_vals[1] = scaling * (ksi*fc);
+    rb_ders[1] = scaling * (mult * fc + ksi*dfc);
+    for (int i = 2; i < rb_size; i++) {
+        rb_vals[i] = 2 * ksi*rb_vals[i - 1] - rb_vals[i - 2];
+        rb_ders[i] = 2 * (mult * rb_vals[i - 1] + ksi * rb_ders[i - 1]) - rb_ders[i - 2];
+    }
+}
+
+void RadialBasis_Rann::RB_Calc(double r){
+#ifdef MLIP_DEBUG
+	if (r < min_dist) {
+		Warning("RadialBasis: r<min_dist. r = " + to_string(r) +
+			", min_dist = " + to_string(min_dist) + '\n');
+	}
+	if (r > max_dist) {
+		ERROR("RadialBasis: r>MaxDist !!!. r = " + to_string(r) +
+			", min_dist = " + to_string(min_dist) + '\n');
+	}
+#endif
+
+	double mult = 2.0 / (max_dist - min_dist);
+	double ksi = (2 * r - (min_dist + max_dist)) / (max_dist - min_dist);
+	double r_scaling = scaling / 2 / r;
+	double r_c = max_dist;
+	double scaledvalue=(r_c-r)/(max_dist-min_dist);
+  	double fc = std::pow(1-std::pow(1-scaledvalue,4),2);
+	double dfc = -8*(std::pow(r_c-r, 3)*(1-(std::pow(r_c-r, 4))/(std::pow(max_dist - min_dist, 4))))/std::pow(max_dist - min_dist, 4);
+
+	rb_vals[0] = scaling * fc;
+	rb_ders[0] = scaling * dfc;
+	rb_vals[1] = scaling * (ksi * fc);
+	rb_ders[1] = scaling * (mult * fc + ksi * dfc);
+	for (int i = 2; i < rb_size; i++) {
+		rb_vals[i] = 2 * ksi*rb_vals[i - 1] - rb_vals[i - 2];
+		rb_ders[i] = 2 * (mult * rb_vals[i - 1] + ksi * rb_ders[i - 1]) - rb_ders[i - 2];
+	}
+}
+
 // ============================================================================
 // RadialBasis_Chebyshev_SplineCutoff
 //

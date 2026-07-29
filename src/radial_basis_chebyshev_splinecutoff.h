@@ -59,7 +59,7 @@ public:
 	// call ReadRadialBasis(ifs) from the constructor BODY, where normal
 	// virtual dispatch applies and correctly resolves to our override.
 	RadialBasis_Chebyshev_SplineCutoff(std::ifstream& ifs)
-		: RadialBasis_Chebyshev_SplineCutoff(0.0, 1.0, 1, 100)
+		: RadialBasis_Chebyshev_SplineCutoff(0.0, 1.0, 1, 8)
 	{
 		ReadRadialBasis(ifs);
 	}

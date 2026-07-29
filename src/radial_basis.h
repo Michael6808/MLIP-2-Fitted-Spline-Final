@@ -12,6 +12,7 @@
 #include "mlip.h"
 #include <array>
 #include "bspline_cutoff.h"
+#include "spline.h"
 
 class AnyRadialBasis
 {	
@@ -101,6 +102,125 @@ public:
 	RadialBasis_Chebyshev(double _min_dist, double _max_dist, int _size)
 		: AnyRadialBasis(_min_dist, _max_dist, _size) {};
 	RadialBasis_Chebyshev(std::ifstream& ifs)
+		: AnyRadialBasis(ifs) {};
+
+	void RB_Calc(double r);
+	void RB_Calc(double r, int i, int j) {RB_Calc(r);}
+};
+
+class RadialBasis_Cosine : public AnyRadialBasis
+{
+public:
+	std::string GetRBTypeString() override
+	{
+		return "RBCosine";
+	}
+
+	RadialBasis_Cosine(double _min_dist, double _max_dist, int _size)
+		: AnyRadialBasis(_min_dist, _max_dist, _size) {};
+	RadialBasis_Cosine(std::ifstream& ifs)
+		: AnyRadialBasis(ifs) {};
+
+	void RB_Calc(double r);
+	void RB_Calc(double r, int i, int j) {RB_Calc(r);}
+};
+
+class RadialBasis_Cubic : public AnyRadialBasis
+{
+public:
+	std::string GetRBTypeString() override
+	{
+		return "RBCubic";
+	}
+
+	RadialBasis_Cubic(double _min_dist, double _max_dist, int _size)
+		: AnyRadialBasis(_min_dist, _max_dist, _size) {};
+	RadialBasis_Cubic(std::ifstream& ifs)
+		: AnyRadialBasis(ifs) {};
+
+	void RB_Calc(double r);
+	void RB_Calc(double r, int i, int j) {RB_Calc(r);}
+};
+
+class RadialBasis_Quartic : public AnyRadialBasis
+{
+public:
+	std::string GetRBTypeString() override
+	{
+		return "RBQuartic";
+	}
+
+	RadialBasis_Quartic(double _min_dist, double _max_dist, int _size)
+		: AnyRadialBasis(_min_dist, _max_dist, _size) {};
+	RadialBasis_Quartic(std::ifstream& ifs)
+		: AnyRadialBasis(ifs) {};
+
+	void RB_Calc(double r);
+	void RB_Calc(double r, int i, int j) {RB_Calc(r);}
+};
+
+class RadialBasis_Quintic : public AnyRadialBasis
+{
+public:
+	std::string GetRBTypeString() override
+	{
+		return "RBQuintic";
+	}
+
+	RadialBasis_Quintic(double _min_dist, double _max_dist, int _size)
+		: AnyRadialBasis(_min_dist, _max_dist, _size) {};
+	RadialBasis_Quintic(std::ifstream& ifs)
+		: AnyRadialBasis(ifs) {};
+
+	void RB_Calc(double r);
+	void RB_Calc(double r, int i, int j) {RB_Calc(r);}
+};
+
+class RadialBasis_ThreeHalves : public AnyRadialBasis
+{
+public:
+	std::string GetRBTypeString() override
+	{
+		return "RBThreeHalves";
+	}
+
+	RadialBasis_ThreeHalves(double _min_dist, double _max_dist, int _size)
+		: AnyRadialBasis(_min_dist, _max_dist, _size) {};
+	RadialBasis_ThreeHalves(std::ifstream& ifs)
+		: AnyRadialBasis(ifs) {};
+
+	void RB_Calc(double r);
+	void RB_Calc(double r, int i, int j) {RB_Calc(r);}
+};
+
+class RadialBasis_SplineNF : public AnyRadialBasis
+{
+public:
+	std::string GetRBTypeString() override
+	{
+		return "RBSplineNF";
+	}
+
+	RadialBasis_SplineNF(double _min_dist, double _max_dist, int _size)
+		: AnyRadialBasis(_min_dist, _max_dist, _size) {};
+	RadialBasis_SplineNF(std::ifstream& ifs)
+		: AnyRadialBasis(ifs) {};
+
+	void RB_Calc(double r);
+	void RB_Calc(double r, int i, int j) {RB_Calc(r);}
+};
+
+class RadialBasis_Rann : public AnyRadialBasis
+{
+public:
+	std::string GetRBTypeString() override
+	{
+		return "RBRann";
+	}
+
+	RadialBasis_Rann(double _min_dist, double _max_dist, int _size)
+		: AnyRadialBasis(_min_dist, _max_dist, _size) {};
+	RadialBasis_Rann(std::ifstream& ifs)
 		: AnyRadialBasis(ifs) {};
 
 	void RB_Calc(double r);

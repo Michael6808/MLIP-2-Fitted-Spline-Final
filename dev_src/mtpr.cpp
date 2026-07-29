@@ -93,6 +93,20 @@ void MLMTPR::Load(const string& filename)
 		p_RadialBasis = new CinfRadialBasis(ifs);
 	else if (rbasis_type == "RBChebyshev_SplineCutoff")
 		p_RadialBasis = new RadialBasis_Chebyshev_SplineCutoff(ifs);
+	else if (rbasis_type == "RBCosine")
+		p_RadialBasis = new RadialBasis_Cosine(ifs);
+	else if (rbasis_type == "RBCubic")
+		p_RadialBasis = new RadialBasis_Cubic(ifs);
+	else if (rbasis_type == "RBQuartic")
+		p_RadialBasis = new RadialBasis_Quartic(ifs);
+	else if (rbasis_type == "RBQuintic")
+		p_RadialBasis = new RadialBasis_Quintic(ifs);
+	else if (rbasis_type == "RBThreeHalves")
+		p_RadialBasis = new RadialBasis_ThreeHalves(ifs);
+	else if (rbasis_type == "RBSplineNF")
+		p_RadialBasis = new RadialBasis_SplineNF(ifs);
+	else if (rbasis_type == "RBRann")
+		p_RadialBasis = new RadialBasis_Rann(ifs);
 	else
 		ERROR("Wrong radial basis type");
 
