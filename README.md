@@ -621,7 +621,7 @@ Putting it together, one training run does:
    syncs theta and writes `n_spline_ctrl`/`spline_params` back out via
    `WriteRadialBasis`, so the fitted cutoff round-trips through the file format.
 
-## 9. Continuation from Hardcoded Cutoffs
+## 9. Continuation/consolidation of data
 
-Each of the previously encoded cutoff functions that have been tested for implementation with MLIP-2 have also been given within this directory under the same MLIP-2 build. Check the mtpr.cpp file for how to call these different cutoff functions including the RANN, Cosine, Cubic, Quartic, Quintic, and the Non-fitted Spline.
+Each of the previously encoded cutoff functions that have been tested for implementation with MLIP-2 have also been given within this directory under the same MLIP-2 build. Check the mtpr.cpp file for how to call these different cutoff functions including the RANN, Cosine, Cubic, Quartic, Quintic, and the Non-fitted Spline. The zip files for BaseMTP.zip and SplineMTP2.zip contain the lammps data runs and the potentials that we used to complete those runs.
 
