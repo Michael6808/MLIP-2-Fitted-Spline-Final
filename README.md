@@ -620,3 +620,7 @@ Putting it together, one training run does:
 5. **`TrainLinear` + `Rescale` again**, then **`mtpr.Save(trained_fnm)`** — which
    syncs theta and writes `n_spline_ctrl`/`spline_params` back out via
    `WriteRadialBasis`, so the fitted cutoff round-trips through the file format.
+
+## 9. Continuation from Hardcoded Cutoffs
+
+Each of the previously encoded cutoff functions that have been tested for implementation with MLIP-2 have also been given within this directory under the same MLIP-2 build. Check the mtpr.cpp file for how to call these different cutoff functions.
